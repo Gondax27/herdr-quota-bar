@@ -1,12 +1,86 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { checking, closeOverlay, openOverlay, props, run, setShared, shared, spaces, theme, updates, window, settings } from "herdr";
+import { checking, closeOverlay, notify, openOverlay, props, run, setShared, shared, spaces, theme, updates, window, settings } from "herdr";
 import { collectAllHarnesses, formatReset } from "./collectors.js";
 
 const DATA_KEY = "quota-bar.data";
 const LOADING_KEY = "quota-bar.loading";
+const NOTIFIED_KEY = "quota-bar.notified";
 const POLL_MS = 5 * 60 * 1000;
 const STALE_LOADING_MS = 30 * 1000;
+const LOW_QUOTA_THRESHOLD = 20;
+const LOW_QUOTA_RESET_THRESHOLD = 25;
+
+function sortHarnesses(items) {
+  return [...items].sort((a, b) => {
+    const aHasPct = typeof a.primaryPct === "number";
+    const bHasPct = typeof b.primaryPct === "number";
+    if (aHasPct && bHasPct) return a.primaryPct - b.primaryPct;
+    if (aHasPct) return -1;
+    if (bHasPct) return 1;
+
+    const rank = (item) => {
+      if (item.status === "error") return 1;
+      if (item.status === "warn") return 2;
+      return 3;
+    };
+    return rank(a) - rank(b);
+  });
+}
+
+function buildTooltip(item) {
+  if (item.groups && item.groups.length > 0) {
+    const lines = [item.name];
+    for (const g of item.groups) {
+      const parts = (g.buckets ?? []).map((b) => {
+        const pct = typeof b.remainingPct === "number" ? `${b.remainingPct}%` : "—";
+        const reset = b.resetIn ?? formatReset(b.resetTime);
+        return reset ? `${b.label}: ${pct} (${reset})` : `${b.label}: ${pct}`;
+      });
+      if (parts.length > 0) {
+        lines.push(`${g.name} — ${parts.join(" · ")}`);
+      }
+    }
+    return lines.join("\n");
+  }
+  return item.hint ? `${item.name}: ${item.summary}\n${item.hint}` : `${item.name}: ${item.summary}`;
+}
+
+function checkLowQuotaAlerts(snapshot) {
+  if (checking()) return;
+  const prev = shared(NOTIFIED_KEY) ?? {};
+  const next = { ...prev };
+  let changed = false;
+
+  for (const item of snapshot?.items ?? []) {
+    for (const g of item.groups ?? []) {
+      for (const b of g.buckets ?? []) {
+        if (typeof b.remainingPct !== "number") continue;
+        const key = `${item.id}:${b.id ?? b.window ?? b.label}`;
+        if (b.remainingPct < LOW_QUOTA_THRESHOLD && !next[key]) {
+          next[key] = true;
+          changed = true;
+          const reset = b.resetIn ?? formatReset(b.resetTime);
+          notify({
+            title: `${item.name} quota low (${b.remainingPct}%)`,
+            body: reset
+              ? `${g.name} · ${b.label} resets in ${reset}.`
+              : `${g.name} · ${b.label} is below ${LOW_QUOTA_THRESHOLD}%.`,
+            level: "warning",
+            timeout: 8000,
+          });
+        } else if (b.remainingPct >= LOW_QUOTA_RESET_THRESHOLD && next[key]) {
+          delete next[key];
+          changed = true;
+        }
+      }
+    }
+  }
+
+  if (changed) {
+    setShared(NOTIFIED_KEY, next);
+  }
+}
 
 function isLoadingActive() {
   const val = shared(LOADING_KEY);
@@ -75,6 +149,7 @@ export default class QuotaBar extends View {
       try {
         const snapshot = await collectAllHarnesses({ force });
         setShared(DATA_KEY, snapshot);
+        checkLowQuotaAlerts(snapshot);
       } finally {
         if (shared(LOADING_KEY) === token) {
           setShared(LOADING_KEY, false);
@@ -127,14 +202,15 @@ export default class QuotaBar extends View {
     const loading = isLoadingActive();
     const color = severityColor(t, item.primaryPct, item.status);
     const hasPct = typeof item.primaryPct === "number";
-    const label = hasPct ? `${item.primaryPct}%` : item.status === "warn" ? "!" : "—";
-    const tooltip = `${item.name}: ${item.summary}`;
+    const needsAttention = item.status === "warn" || item.status === "error";
+    const label = hasPct ? `${item.primaryPct}%` : needsAttention ? "!" : null;
+    const tooltip = buildTooltip(item);
 
     return h_flex()
       .id(`quota-chip-${item.id}`)
       .h(22)
-      .px(6)
-      .gap(4)
+      .px(label ? 6 : 4)
+      .gap(label ? 4 : 0)
       .flex_none()
       .items_center()
       .rounded(6)
@@ -163,19 +239,22 @@ export default class QuotaBar extends View {
               .border_color(t.chrome),
           ),
       )
-      .child(
-        div()
-          .text_size(11)
-          .font_medium()
-          .text_color(hasPct ? color : t.dim)
-          .when(loading && !hasPct, (el) => el.child("…"))
-          .when(!(loading && !hasPct), (el) => el.child(label)),
+      .when(Boolean(label) || loading, (el) =>
+        el.child(
+          div()
+            .text_size(11)
+            .font_medium()
+            .text_color(hasPct ? color : needsAttention ? color : t.dim)
+            .when(loading && !hasPct, (inner) => inner.child("…"))
+            .when(!(loading && !hasPct) && Boolean(label), (inner) => inner.child(label)),
+        ),
       );
   }
 
   estimateChipWidth(item) {
-    const hasPct = typeof item.primaryPct === "number";
-    return hasPct ? 52 : 34;
+    if (typeof item.primaryPct === "number") return 52;
+    if (item.status === "warn" || item.status === "error") return 34;
+    return 24;
   }
 
   partitionChips(items, availWidth) {
@@ -203,7 +282,7 @@ export default class QuotaBar extends View {
 
   renderStrip(t) {
     const data = shared(DATA_KEY);
-    const items = data?.items ?? [];
+    const items = sortHarnesses(data?.items ?? []);
     const loading = isLoadingActive();
     const zoom = Number(settings()?.zoom) || 1;
     const narrow = this.width < 130;
@@ -536,7 +615,7 @@ export default class QuotaBar extends View {
 
   renderDetail(t) {
     const data = shared(DATA_KEY);
-    const items = data?.items ?? [];
+    const items = sortHarnesses(data?.items ?? []);
     const loading = isLoadingActive();
     const overlay = props()?.overlay;
 
