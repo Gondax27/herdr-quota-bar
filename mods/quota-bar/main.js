@@ -631,11 +631,12 @@ export default class QuotaBar extends View {
       .size_full()
       .bg(t.popover)
       .text_color(t.foreground)
-      .p(12)
+      .py(12)
       .gap(10)
       .child(
         h_flex()
           .w_full()
+          .px(12)
           .items_center()
           .justify_between()
           .child(
@@ -684,6 +685,7 @@ export default class QuotaBar extends View {
         el.child(
           h_flex()
             .w_full()
+            .px(12)
             .gap(4)
             .flex_wrap()
             .children(
@@ -713,52 +715,65 @@ export default class QuotaBar extends View {
       )
       .child(
         v_flex()
+          .w_full()
           .flex_1()
           .min_h(0)
-          .gap(8)
           .overflow_y_scrollbar()
-          .when(visibleItems.length === 0 && loading, (el) =>
-            el.child(
-              h_flex()
-                .py(20)
-                .justify_center()
-                .gap(8)
-                .items_center()
-                .text_color(t.dim)
-                .child(div().frames(["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], 90))
-                .child(div().text_size(12).child("Checking installed harnesses...")),
-            ),
-          )
-          .when(visibleItems.length === 0 && !loading, (el) =>
-            el.child(
-              div()
-                .py(20)
-                .text_size(12)
-                .text_color(t.dim)
-                .child("No installed harnesses found."),
-            ),
-          )
-          .children(visibleItems.map((item) => this.renderHarnessCard(t, item))),
+          .child(
+            v_flex()
+              .w_full()
+              .pl(12)
+              .pr(14)
+              .pb(2)
+              .gap(8)
+              .when(visibleItems.length === 0 && loading, (el) =>
+                el.child(
+                  h_flex()
+                    .py(20)
+                    .justify_center()
+                    .gap(8)
+                    .items_center()
+                    .text_color(t.dim)
+                    .child(this.refreshIcon(true, 13))
+                    .child(div().text_size(12).child("Checking installed harnesses...")),
+                ),
+              )
+              .when(visibleItems.length === 0 && !loading, (el) =>
+                el.child(
+                  div()
+                    .py(20)
+                    .text_size(12)
+                    .text_color(t.dim)
+                    .child("No installed harnesses found."),
+                ),
+              )
+              .children(visibleItems.map((item) => this.renderHarnessCard(t, item))),
+          ),
       )
       .child(
-        h_flex()
+        div()
           .w_full()
-          .pt(6)
-          .border_t(1)
-          .border_color(t.border)
-          .items_center()
-          .justify_between()
+          .px(12)
           .child(
-            div()
-              .text_size(10.5)
-              .text_color(t.dim)
-              .child(formatUpdatedAt(data?.updatedAt)),
-          )
-          .child(
-            div()
-              .text_size(10.5)
-              .text_color(t.dim)
-              .child("Auto-refresh: 5m"),
+            h_flex()
+              .w_full()
+              .pt(6)
+              .border_t(1)
+              .border_color(t.border)
+              .items_center()
+              .justify_between()
+              .child(
+                div()
+                  .text_size(10.5)
+                  .text_color(t.dim)
+                  .child(formatUpdatedAt(data?.updatedAt)),
+              )
+              .child(
+                div()
+                  .text_size(10.5)
+                  .text_color(t.dim)
+                  .child("Auto-refresh: 5m"),
+              ),
           ),
       );
   }
