@@ -1,5 +1,15 @@
 import { exec, window } from "herdr";
 
+const PATH_CACHE_TTL_MS = 30 * 60 * 1000;
+const META_CACHE_TTL_MS = 60 * 60 * 1000;
+const BACKOFF_BASE_MS = 5 * 60 * 1000;
+const BACKOFF_MAX_MS = 30 * 60 * 1000;
+
+// In-memory caches to avoid spawning ~20 subprocesses on every 5-minute poll.
+const pathCache = new Map(); // name -> { exists: boolean, at: number }
+const metaCache = new Map(); // id -> { item: object, at: number }
+const backoffMap = new Map(); // id -> { failures: number, nextTryAt: number, lastItem: object | null }
+
 function isWindows() {
   return window()?.platform === "windows";
 }
@@ -34,18 +44,54 @@ function parseKv(text) {
   return out;
 }
 
-async function commandExists(name) {
-  try {
-    const r = await exec(isWindows() ? "where.exe" : "which", [name], { timeout: 5000 });
-    return r.code === 0 && Boolean(r.stdout && r.stdout.trim());
-  } catch {
-    return false;
+function shouldSkipBackoff(id, force) {
+  if (force) return null;
+  const entry = backoffMap.get(id);
+  if (!entry) return null;
+  if (Date.now() < entry.nextTryAt) {
+    return entry.lastItem;
   }
+  return null;
 }
 
-async function collectAntigravity() {
-  const exists = await commandExists("agy");
+function recordSuccess(id) {
+  backoffMap.delete(id);
+}
+
+function recordFailure(id, item) {
+  const prev = backoffMap.get(id)?.failures ?? 0;
+  const failures = prev + 1;
+  const delay = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * Math.pow(2, failures - 1));
+  backoffMap.set(id, {
+    failures,
+    nextTryAt: Date.now() + delay,
+    lastItem: item,
+  });
+}
+
+async function commandExists(name, force = false) {
+  const cached = pathCache.get(name);
+  if (!force && cached && Date.now() - cached.at < PATH_CACHE_TTL_MS) {
+    return cached.exists;
+  }
+
+  let exists = false;
+  try {
+    const r = await exec(isWindows() ? "where.exe" : "which", [name], { timeout: 5000 });
+    exists = r.code === 0 && Boolean(r.stdout && r.stdout.trim());
+  } catch {
+    exists = false;
+  }
+  pathCache.set(name, { exists, at: Date.now() });
+  return exists;
+}
+
+async function collectAntigravity(force = false) {
+  const exists = await commandExists("agy", force);
   if (!exists) return null;
+
+  const skipped = shouldSkipBackoff("agy", force);
+  if (skipped) return skipped;
 
   const base = {
     id: "agy",
@@ -66,12 +112,14 @@ async function collectAntigravity() {
   try {
     const r = await exec("agy", ["usage", "--output-format", "json"], { timeout: 20000 });
     if (r.code !== 0 && !r.stdout?.trim()) {
-      return {
+      const errItem = {
         ...base,
         status: "error",
         summary: "Failed to read usage",
         error: (r.stderr || "agy usage exited with an error").trim().slice(0, 160),
       };
+      recordFailure("agy", errItem);
+      return errItem;
     }
 
     const parsed = JSON.parse(r.stdout.trim());
@@ -96,6 +144,7 @@ async function collectAntigravity() {
     const primaryPct = allPcts.length > 0 ? Math.min(...allPcts) : null;
     const summary = primaryPct !== null ? `${primaryPct}% min remaining` : "No bucket data";
 
+    recordSuccess("agy");
     return {
       ...base,
       status: primaryPct !== null ? "ok" : "unknown",
@@ -104,26 +153,37 @@ async function collectAntigravity() {
       groups,
     };
   } catch (err) {
-    return {
+    const errItem = {
       ...base,
       status: "error",
       summary: "Unable to parse usage",
       error: String(err?.message ?? err).slice(0, 160),
     };
+    recordFailure("agy", errItem);
+    return errItem;
   }
 }
 
-async function collectCursor() {
+async function collectCursor(force = false) {
   const win = isWindows();
   const candidates = win ? ["cursor-agent.cmd", "cursor-agent"] : ["cursor-agent"];
   let bin = null;
   for (const name of candidates) {
-    if (await commandExists(name)) {
+    if (await commandExists(name, force)) {
       bin = name;
       break;
     }
   }
   if (!bin) return null;
+
+  const cachedMeta = metaCache.get("cursor");
+  if (!force && cachedMeta && Date.now() - cachedMeta.at < META_CACHE_TTL_MS) {
+    return cachedMeta.item;
+  }
+
+  const skipped = shouldSkipBackoff("cursor", force);
+  if (skipped) return skipped;
+
   const base = {
     id: "cursor",
     name: "Cursor Agent",
@@ -156,7 +216,7 @@ async function collectCursor() {
     if (email) meta.push({ label: "Account", value: email });
 
     const loggedOut = email && /not logged in/i.test(email);
-    return {
+    const item = {
       ...base,
       status: loggedOut ? "warn" : "unknown",
       summary: loggedOut ? "Not logged in" : (tier && tier !== "Unknown" ? tier : "No CLI quota API"),
@@ -165,19 +225,32 @@ async function collectCursor() {
         ? "Run cursor-agent login to connect your account."
         : "Cursor CLI does not expose quota percentages locally.",
     };
+    recordSuccess("cursor");
+    metaCache.set("cursor", { item, at: Date.now() });
+    return item;
   } catch (err) {
-    return {
+    const errItem = {
       ...base,
       status: "error",
       summary: "Check failed",
       error: String(err?.message ?? err).slice(0, 160),
     };
+    recordFailure("cursor", errItem);
+    return errItem;
   }
 }
 
-async function collectCopilot() {
-  const exists = await commandExists("copilot");
+async function collectCopilot(force = false) {
+  const exists = await commandExists("copilot", force);
   if (!exists) return null;
+
+  const cachedMeta = metaCache.get("copilot");
+  if (!force && cachedMeta && Date.now() - cachedMeta.at < META_CACHE_TTL_MS) {
+    return cachedMeta.item;
+  }
+
+  const skipped = shouldSkipBackoff("copilot", force);
+  if (skipped) return skipped;
 
   const base = {
     id: "copilot",
@@ -199,29 +272,37 @@ async function collectCopilot() {
     const r = await exec("copilot", ["--version"], { timeout: 10000 });
     const out = `${r.stdout ?? ""}\n${r.stderr ?? ""}`.trim();
     if (/not found/i.test(out)) {
-      return {
+      const item = {
         ...base,
         status: "warn",
         summary: "Shim only",
         meta: [{ label: "Status", value: "CLI binary not installed" }],
         hint: "Run copilot in a terminal to install the GitHub Copilot CLI.",
       };
+      recordSuccess("copilot");
+      metaCache.set("copilot", { item, at: Date.now() });
+      return item;
     }
     const version = out.split(/\r?\n/)[0]?.trim() ?? "Installed";
-    return {
+    const item = {
       ...base,
       status: "ok",
       summary: version,
       meta: [{ label: "Version", value: version }],
       hint: "GitHub Copilot CLI does not expose quota percentages locally.",
     };
+    recordSuccess("copilot");
+    metaCache.set("copilot", { item, at: Date.now() });
+    return item;
   } catch (err) {
-    return {
+    const errItem = {
       ...base,
       status: "error",
       summary: "Check failed",
       error: String(err?.message ?? err).slice(0, 160),
     };
+    recordFailure("copilot", errItem);
+    return errItem;
   }
 }
 
@@ -372,15 +453,20 @@ const PRESENCE_CATALOG = [
   },
 ];
 
-async function collectSimplePresence(spec) {
+async function collectSimplePresence(spec, force = false) {
   let foundCmd = null;
   for (const cmd of spec.cmds) {
-    if (await commandExists(cmd)) {
+    if (await commandExists(cmd, force)) {
       foundCmd = cmd;
       break;
     }
   }
   if (!foundCmd) return null;
+
+  const cachedMeta = metaCache.get(spec.id);
+  if (!force && cachedMeta && Date.now() - cachedMeta.at < META_CACHE_TTL_MS) {
+    return cachedMeta.item;
+  }
 
   let version = null;
   try {
@@ -393,7 +479,7 @@ async function collectSimplePresence(spec) {
     // Presence still counts even if --version fails or isn't supported.
   }
 
-  return {
+  const item = {
     id: spec.id,
     name: spec.name,
     short: spec.short,
@@ -411,14 +497,16 @@ async function collectSimplePresence(spec) {
     hint: spec.hint,
     error: null,
   };
+  metaCache.set(spec.id, { item, at: Date.now() });
+  return item;
 }
 
-export async function collectAllHarnesses() {
+export async function collectAllHarnesses({ force = false } = {}) {
   const [agy, cursor, copilot, ...others] = await Promise.all([
-    collectAntigravity(),
-    collectCursor(),
-    collectCopilot(),
-    ...PRESENCE_CATALOG.map((spec) => collectSimplePresence(spec)),
+    collectAntigravity(force),
+    collectCursor(force),
+    collectCopilot(force),
+    ...PRESENCE_CATALOG.map((spec) => collectSimplePresence(spec, force)),
   ]);
 
   const items = [agy, cursor, copilot, ...others].filter(Boolean);
