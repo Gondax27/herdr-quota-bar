@@ -64,7 +64,7 @@ export default class QuotaBar extends View {
     });
   }
 
-  refresh(cx) {
+  refresh(cx, { force = false } = {}) {
     if (isLoadingActive()) return;
     const token = Date.now();
     setShared(LOADING_KEY, token);
@@ -73,7 +73,7 @@ export default class QuotaBar extends View {
 
     cx.spawn(async (cx) => {
       try {
-        const snapshot = await collectAllHarnesses();
+        const snapshot = await collectAllHarnesses({ force });
         setShared(DATA_KEY, snapshot);
       } finally {
         if (shared(LOADING_KEY) === token) {
@@ -379,7 +379,7 @@ export default class QuotaBar extends View {
               .tooltip("Refresh quotas")
               .hover((s) => s.bg(t.hover).text_color(t.foreground))
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-              .on_click((_e, cx) => this.refresh(cx))
+              .on_click((_e, cx) => this.refresh(cx, { force: true }))
               .child(this.refreshIcon(loading, 13)),
           )
           .when(this.showFooter, (el) => el.child(settingsBtn)),
@@ -580,7 +580,7 @@ export default class QuotaBar extends View {
                   .hover((s) => s.bg(t.hover).text_color(t.foreground))
                   .cursor_pointer()
                   .tooltip("Refresh now")
-                  .on_click((_e, cx) => this.refresh(cx))
+                  .on_click((_e, cx) => this.refresh(cx, { force: true }))
                   .child(this.refreshIcon(loading, 13)),
               )
               .when(Boolean(overlay), (el) =>
