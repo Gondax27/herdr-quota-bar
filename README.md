@@ -1,5 +1,7 @@
 # herdr-quota-bar
 
+![Quota Bar](preview.png)
+
 Mod reutilizable (y layout opcional `main-quota`) para **Herdr desktop app** que integra en una sola barra compacta de `34px`:
 
 - Selector de máquina (`This computer` / remotas)
