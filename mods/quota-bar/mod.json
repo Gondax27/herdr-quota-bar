@@ -1,0 +1,11 @@
+{
+  "place": "none",
+  "palette": [
+    {
+      "title": "Harness Quotas & Usage",
+      "command": "mod.open",
+      "args": { "name": "quota-bar" },
+      "words": "quota usage agy antigravity cursor copilot limits"
+    }
+  ]
+}
